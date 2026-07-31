@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>英単語チェック</title>
+<style>
+  /* ============ デザイントークン ============ */
+  :root{
+    --bg:#DCE7E3;        /* 背景（薄いセージ、TVでのグレアを抑える） */
+    --panel:#EAF1EE;     /* パネル */
+    --card:#FFFFFF;      /* カード面 */
+    --ink:#12302C;       /* 文字（緑みの濃色。純黒より柔らかい） */
+    --muted:#5E736E;     /* 補助文字 */
+    --line:#C6D6D0;      /* 罫線 */
+    --teal:#0E8C7E;      /* 主アクセント（Word Holicのteal系を踏襲） */
+    --teal-d:#0A6C61;
+    --amber:#E4922B;     /* 暗記回数・達成の暖色アクセント */
+    --amber-d:#C97A1A;
+    --note-bg:#FBEFD8;   /* コメント欄（Word Holicの黄色メモを踏襲） */
+    --note-ink:#6E5216;
+    --focus:#FFB300;     /* フォーカス枠（リモコンで現在地が一目でわかる金色） */
+    --danger:#C24238;
+    --radius:18px;
+    --shadow:0 10px 30px rgba(16,48,44,.12);
+    --sans:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic",YuGothic,Meiryo,sans-serif;
+    --mono:"SF Mono",SFMono-Regular,ui-monospace,"Roboto Mono","DejaVu Sans Mono",Menlo,Consolas,monospace;
+  }
+  html{font-size:18px}
+  @media(min-width:1600px){html{font-size:20px}}
+  @media(min-width:1900px){html{font-size:22px}}
+
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+    line-height:1.5;-webkit-text-size-adjust:100%;
+  }
+  .wrap{max-width:1160px;margin:0 auto;padding:20px 18px 60px}
+
+  /* ============ ヘッダー / タブ ============ */
+  header{padding-top:6px}
+  .brand{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  .brand h1{font-size:1.5rem;margin:0;letter-spacing:.02em}
+  .brand .sub{color:var(--muted);font-size:.95rem}
+  .tabs{display:flex;gap:10px;margin:16px 0 8px;flex-wrap:wrap}
+  .tab{
+    font-family:var(--sans);font-size:1.15rem;font-weight:700;color:var(--muted);
+    background:var(--panel);border:2px solid transparent;border-radius:999px;
+    padding:12px 26px;cursor:pointer;min-height:52px;
+  }
+  .tab[aria-selected="true"]{background:var(--teal);color:#fff}
+  .tab:hover{border-color:var(--teal)}
+
+  section.view{display:none;margin-top:14px}
+  section.view.active{display:block}
+
+  /* ============ 共通ボタン ============ */
+  .btn{
+    font-family:var(--sans);font-size:1.15rem;font-weight:700;cursor:pointer;
+    border-radius:14px;border:2px solid var(--line);background:#fff;color:var(--ink);
+    padding:14px 22px;min-height:56px;
+  }
+  .btn:hover{border-color:var(--teal)}
+  .btn-teal{background:var(--teal);border-color:var(--teal);color:#fff}
+  .btn-teal:hover{background:var(--teal-d);border-color:var(--teal-d)}
+  .btn-amber{background:var(--amber);border-color:var(--amber);color:#fff}
+  .btn-amber:hover{background:var(--amber-d);border-color:var(--amber-d)}
+  .btn-ghost{background:transparent;border-color:var(--line);color:var(--muted)}
+  .btn-danger{background:#fff;border-color:var(--danger);color:var(--danger)}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+
+  /* フォーカス（リモコンD-pad用に常時はっきり表示） */
+  button:focus,input:focus,textarea:focus,select:focus,[tabindex]:focus,a:focus{
+    outline:4px solid var(--focus);outline-offset:3px;
+  }
+
+  /* ============ カード表示 ============ */
+  .card-toolbar{display:flex;gap:20px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+  .seg{display:inline-flex;background:var(--panel);border-radius:999px;padding:5px;gap:4px}
+  .seg button{
+    font-family:var(--sans);font-size:1rem;font-weight:700;color:var(--muted);
+    background:transparent;border:none;border-radius:999px;padding:10px 18px;cursor:pointer;min-height:46px;
+  }
+  .seg button.on{background:#fff;color:var(--teal);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+  .seg-label{font-size:.85rem;color:var(--muted);margin-right:2px}
+  .card-filter-note{font-size:.9rem;color:var(--muted)}
+  .qf-block{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .qf-block .seg-label{white-space:nowrap}
+
+  .stage{display:flex;justify-content:center}
+  .flashcard{
+    position:relative;width:100%;max-width:760px;min-height:min(56vh,440px);
+    background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+    padding:30px 34px 26px;display:flex;flex-direction:column;justify-content:center;
+    cursor:pointer;border:2px solid transparent;
+  }
+  .flashcard:hover{border-color:var(--line)}
+  .no-badge{
+    position:absolute;top:18px;left:22px;font-family:var(--mono);font-weight:700;
+    font-size:1.05rem;color:var(--teal);letter-spacing:.04em;
+  }
+  .count-chip{
+    position:absolute;top:16px;right:18px;font-family:var(--mono);font-weight:700;
+    background:var(--amber);color:#fff;border-radius:999px;padding:7px 15px;font-size:1rem;
+  }
+  .prompt{
+    text-align:center;font-weight:400;font-size:clamp(2.4rem,6vw,4.4rem);
+    word-break:break-word;
+  }
+  .flashcard.revealed .prompt{font-size:clamp(1.3rem,3vw,2rem);color:var(--muted);margin-bottom:14px}
+  .flip-hint{text-align:center;color:var(--muted);font-size:1rem;margin-top:20px}
+  .flashcard.revealed .flip-hint{display:none}
+  .answer{display:none;text-align:center}
+  .flashcard.revealed .answer{display:block}
+  .answer-main{font-weight:700;font-size:clamp(1.9rem,4.4vw,3rem);word-break:break-word;margin-bottom:16px}
+  .answer-comment{
+    background:var(--note-bg);color:var(--note-ink);border-radius:14px;
+    padding:16px 20px;font-size:clamp(1.05rem,2vw,1.35rem);text-align:left;
+    white-space:pre-wrap;line-height:1.7;
+  }
+  .answer-comment:empty{display:none}
+  .card-empty{text-align:center;color:var(--muted);font-size:1.4rem;padding:40px 10px}
+
+  .progress{text-align:right;color:var(--muted);font-family:var(--mono);font-size:1.05rem;
+    max-width:760px;margin:12px auto 0}
+  .controls{
+    display:grid;grid-template-columns:1fr 1fr;gap:12px;
+    max-width:760px;margin:18px auto 0;
+  }
+  .controls .btn{width:100%;min-width:0}
+  .btn-mini{flex:0 0 auto;min-width:64px;padding:14px 16px}
+  .remote-hint{text-align:center;color:var(--muted);font-size:.9rem;margin-top:18px}
+
+  /* ============ 一覧 ============ */
+  .filters{background:var(--panel);border-radius:var(--radius);padding:16px 18px;margin-bottom:14px;
+    display:flex;flex-direction:column;gap:14px}
+  .filter-row{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+  .chips{display:inline-flex;gap:8px;flex-wrap:wrap}
+  .chip{
+    font-family:var(--sans);font-size:1rem;font-weight:700;color:var(--muted);
+    background:#fff;border:2px solid var(--line);border-radius:999px;padding:10px 18px;cursor:pointer;min-height:48px;
+  }
+  .chip.on{background:var(--teal);border-color:var(--teal);color:#fff}
+  .chip:hover{border-color:var(--teal)}
+  .range-box{display:none;gap:8px;align-items:center;color:var(--muted)}
+  .range-box.show{display:inline-flex}
+  .range-box input{width:80px;font-size:1rem;padding:8px 10px;border:2px solid var(--line);border-radius:10px}
+  .search-input{flex:1 1 200px;min-width:160px;font-size:1.05rem;padding:12px 14px;border:2px solid var(--line);border-radius:12px}
+  .list-meta{color:var(--muted);font-family:var(--mono);margin:4px 2px 10px}
+
+  .table-wrap{overflow-x:auto;background:#fff;border-radius:var(--radius);box-shadow:var(--shadow)}
+  table{border-collapse:collapse;width:100%;min-width:720px}
+  thead th{
+    text-align:left;font-size:.9rem;color:var(--muted);font-weight:700;
+    padding:14px 12px;border-bottom:2px solid var(--line);white-space:nowrap;
+  }
+  tbody td{padding:12px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:1.05rem}
+  tbody tr:last-child td{border-bottom:none}
+  .c-no{font-family:var(--mono);color:var(--teal);font-weight:700;white-space:nowrap}
+  .c-en{font-weight:700;white-space:nowrap}
+  .c-com{max-width:280px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .c-cnt{white-space:nowrap}
+  .c-cnt .cnt-val{font-family:var(--mono);font-weight:700;font-size:1.1rem;display:inline-block;min-width:2ch;text-align:center;margin:0 6px}
+  .cnt-btn{font-size:1.15rem;font-weight:700;width:44px;height:44px;border-radius:10px;border:2px solid var(--line);background:#fff;cursor:pointer;color:var(--ink)}
+  .cnt-btn:hover{border-color:var(--amber);color:var(--amber-d)}
+  .row-btn{font-size:1rem;font-weight:700;padding:10px 16px;border-radius:10px;border:2px solid var(--line);background:#fff;cursor:pointer;color:var(--teal);min-height:44px}
+  .row-btn:hover{border-color:var(--teal)}
+  .empty-row td{text-align:center;color:var(--muted);padding:30px}
+  #btnAddCard{margin-top:16px}
+
+  /* ============ 取り込み ============ */
+  .import-block{background:var(--panel);border-radius:var(--radius);padding:20px;margin-bottom:16px}
+  .import-block h2{font-size:1.2rem;margin:0 0 10px}
+  .help{color:var(--muted);font-size:.98rem;line-height:1.7}
+  .help code{font-family:var(--mono);background:#fff;padding:2px 7px;border-radius:6px;border:1px solid var(--line)}
+  .field-label{font-size:.9rem;color:var(--muted);margin:14px 0 6px;font-weight:700}
+  textarea.csv{width:100%;min-height:150px;font-family:var(--mono);font-size:.95rem;padding:14px;border:2px solid var(--line);border-radius:12px;resize:vertical;background:#fff}
+  select.enc{font-size:1.05rem;padding:12px 14px;border:2px solid var(--line);border-radius:12px;background:#fff}
+  .file-label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+  input[type=file]{font-size:1rem}
+  .import-preview{margin:14px 0;color:var(--teal);font-weight:700;min-height:1.5em}
+  .import-actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:6px}
+  .export-area{width:100%;min-height:120px;margin-top:12px;font-family:var(--mono);font-size:.9rem;padding:12px;border:2px solid var(--line);border-radius:12px;background:#fff;display:none}
+  .export-area.show{display:block}
+
+  /* ============ 編集モーダル ============ */
+  .modal-back{position:fixed;inset:0;background:rgba(16,48,44,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+  .modal-back.open{display:flex}
+  .modal{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);width:100%;max-width:560px;max-height:90vh;overflow:auto;padding:24px}
+  .modal h2{margin:0 0 16px;font-size:1.3rem}
+  .modal label{display:block;font-size:.9rem;color:var(--muted);font-weight:700;margin:12px 0 6px}
+  .modal input,.modal textarea{width:100%;font-size:1.1rem;padding:12px 14px;border:2px solid var(--line);border-radius:12px;font-family:var(--sans)}
+  .modal textarea{min-height:110px;resize:vertical;line-height:1.6}
+  .modal-row{display:flex;gap:14px}
+  .modal-row>div{flex:1}
+  .modal-actions{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}
+  .modal-actions .btn{flex:1;min-width:110px}
+
+  /* ============ バナー / トースト ============ */
+  .banner{background:#FCEBD0;color:#8A5A12;border:2px solid var(--amber);border-radius:14px;padding:14px 18px;margin-bottom:16px;display:none;font-size:1rem;line-height:1.6}
+  .banner.show{display:block}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:14px 22px;border-radius:12px;font-weight:700;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;z-index:60}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <h1>英単語チェック</h1>
+      <span class="sub">確認テスト用・単語帳</span>
+    </div>
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" data-view="card" aria-selected="true">カード</button>
+      <button class="tab" role="tab" data-view="list" aria-selected="false">一覧・編集</button>
+      <button class="tab" role="tab" data-view="import" aria-selected="false">取り込み</button>
+    </div>
+  </header>
+
+  <div class="banner" id="storageWarn">
+    ⚠ このブラウザでは暗記回数の保存ができない可能性があります。「取り込み」タブの<strong>CSVで書き出し</strong>でこまめにバックアップしてください。
+  </div>
+
+  <!-- ===== カード ===== -->
+  <section class="view active" id="view-card">
+    <div class="card-toolbar">
+      <div class="seg" id="dirSeg" role="group" aria-label="出題方向">
+        <span class="seg-label">出題</span>
+        <button data-dir="e2j" class="on">英語 → 日本語</button>
+        <button data-dir="j2e">日本語 → 英語</button>
+      </div>
+      <div class="qf-block">
+        <span class="seg-label">表示する暗記回数</span>
+        <div class="chips" id="cardQf" role="group" aria-label="暗記回数で絞り込み"></div>
+      </div>
+      <span class="card-filter-note" id="cardFilterNote"></span>
+    </div>
+
+    <div class="stage">
+      <div class="flashcard" id="flashcard" tabindex="0" role="button" aria-label="カード（決定で答えを表示）">
+        <div class="no-badge" id="cardNo">No.001</div>
+        <div class="count-chip" id="cardCount">暗記 0回</div>
+        <div class="prompt" id="cardPrompt">predict</div>
+        <div class="answer">
+          <div class="answer-main" id="cardAnswerMain"></div>
+          <div class="answer-comment" id="cardComment"></div>
+        </div>
+        <div class="flip-hint">カードをタップで答えを表示</div>
+        <div class="card-empty" id="cardEmpty" style="display:none"></div>
+      </div>
+    </div>
+
+    <div class="progress" id="cardProgress">1 / 1</div>
+
+    <div class="controls">
+      <button class="btn" id="btnPrev">◀ 前へ</button>
+      <button class="btn btn-teal" id="btnNext">次へ ▶</button>
+      <button class="btn btn-ghost" id="btnMinus" title="暗記回数 −1">−1</button>
+      <button class="btn btn-amber" id="btnPlus">暗記 ＋1</button>
+    </div>
+  </section>
+
+  <!-- ===== 一覧・編集 ===== -->
+  <section class="view" id="view-list">
+    <div class="filters">
+      <div class="filter-row">
+        <span class="seg-label">暗記回数で絞り込み</span>
+        <div class="chips" id="listQf"></div>
+        <div class="range-box" id="rangeBox">
+          <input type="number" id="rangeMin" min="0" placeholder="最小"> 〜
+          <input type="number" id="rangeMax" min="0" placeholder="最大"> 回
+        </div>
+      </div>
+      <div class="filter-row">
+        <input type="search" class="search-input" id="searchText" placeholder="英語・日本語・コメントを検索…">
+        <span class="seg-label">並び替え</span>
+        <div class="chips" id="sortChips">
+          <button class="chip on" data-sort="no">番号順</button>
+          <button class="chip" data-sort="count-asc">回数 少→多</button>
+          <button class="chip" data-sort="count-desc">回数 多→少</button>
+          <button class="chip" data-sort="shuffle">🔀 シャッフル</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="list-meta" id="listMeta"></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>番号</th><th>英語</th><th>日本語</th><th>コメント</th><th>暗記回数</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="cardTbody"></tbody>
+      </table>
+    </div>
+    <button class="btn btn-teal" id="btnAddCard">＋ 新規カードを追加</button>
+  </section>
+
+  <!-- ===== 取り込み ===== -->
+  <section class="view" id="view-import">
+    <div class="import-block">
+      <h2>CSVから単語を取り込む</h2>
+      <p class="help">
+        推奨の列順（1行目に見出しを入れると確実です）：<br>
+        <code>番号,英語,日本語,コメント,暗記回数</code><br>
+        ・見出しがあれば列の順番が違っても自動で対応します。<br>
+        ・<code>番号</code>や<code>暗記回数</code>は省略可（番号は自動採番、回数は0になります）。<br>
+        ・コメント内にカンマや改行があっても、ダブルクォート <code>"…"</code> で囲めば大丈夫です。
+      </p>
+
+      <div class="field-label">① CSVを貼り付け（一番確実な方法）</div>
+      <textarea class="csv" id="csvText" placeholder="番号,英語,日本語,コメント,暗記回数&#10;1,predict,予言する・予測する,「前もって(pre)」＋「言う(dict)」,0"></textarea>
+
+      <div class="field-label">またはファイルを選択（PCでの取り込み向け）</div>
+      <div class="filter-row">
+        <label class="file-label btn btn-ghost">📄 ファイルを選択…<input type="file" id="fileInput" accept=".csv,.txt,text/csv" style="display:none"></label>
+        <span class="seg-label">文字コード</span>
+        <select class="enc" id="encSelect">
+          <option value="auto">自動 / UTF-8</option>
+          <option value="shift_jis">Shift_JIS（Excel等）</option>
+        </select>
+      </div>
+
+      <div class="field-label">② 取り込み方法</div>
+      <div class="chips" id="modeChips">
+        <button class="chip on" data-mode="append">追加する</button>
+        <button class="chip" data-mode="replace">すべて置き換える</button>
+      </div>
+
+      <div class="import-preview" id="importPreview"></div>
+      <div class="import-actions">
+        <button class="btn btn-teal" id="btnImport">この内容で取り込む</button>
+        <button class="btn btn-ghost" id="btnTemplate">テンプレートCSVをダウンロード</button>
+      </div>
+    </div>
+
+    <div class="import-block">
+      <h2>バックアップ（書き出し）</h2>
+      <p class="help">現在の単語と暗記回数をCSVに書き出します。タブレット側の記録が消えても、このファイルから戻せます。</p>
+      <div class="import-actions">
+        <button class="btn btn-amber" id="btnExport">CSVで書き出し</button>
+      </div>
+      <textarea class="export-area" id="exportArea" readonly></textarea>
+    </div>
+  </section>
+
+</div>
+
+<!-- 編集モーダル -->
+<div class="modal-back" id="editModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="カードを編集">
+    <h2 id="editTitle">カードを編集</h2>
+    <div class="modal-row">
+      <div><label for="edNo">番号</label><input type="number" id="edNo" min="1"></div>
+      <div><label for="edCount">暗記回数</label><input type="number" id="edCount" min="0"></div>
+    </div>
+    <label for="edEng">英語</label><input type="text" id="edEng">
+    <label for="edJa">日本語</label><input type="text" id="edJa">
+    <label for="edComment">コメント</label><textarea id="edComment"></textarea>
+    <div class="modal-actions">
+      <button class="btn btn-teal" id="btnEdSave">保存</button>
+      <button class="btn btn-ghost" id="btnEdCancel">キャンセル</button>
+      <button class="btn btn-danger" id="btnEdDelete">削除</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+
+/* ============ サンプルデータ（初回のみ表示。取り込みで置き換え可） ============ */
+var SAMPLE = [
+  {no:1, english:"predict",     japanese:"予言する・予測する", comment:"「前もって(pre)」＋「言う(dict)」→「予言する」。dictは「言う」の意味で、dictionary(辞書)も同語源。", count:3},
+  {no:2, english:"concentrate", japanese:"集中する・濃縮する", comment:"「共に(con)」＋「中心(center)」→「一点に集める」。", count:1},
+  {no:3, english:"establish",   japanese:"設立する・確立する", comment:"stable(安定した)と同語源。「しっかり立たせる」イメージ。", count:0},
+  {no:4, english:"consider",    japanese:"よく考える・検討する", comment:"「星(sider)をじっと見る」が語源とされる。じっくり見る＝考える。", count:0},
+  {no:5, english:"achieve",     japanese:"達成する・成し遂げる", comment:"「頭(chief)まで到達する」イメージ。目標に届く。", count:2}
+];
+
+/* ============ 状態 ============ */
+var STORE_KEY = "tv_vocab_v1";
+var cards = [];
+var _idSeq = 1;
+var idx = 0;
+var revealed = false;
+var dir = "e2j";                 // e2j: 英→日 / j2e: 日→英
+var filter = {kind:"all", exact:0, min:null, max:null, text:""};  // kind: all / exact / range
+var sort = "no";
+var shuffleOrder = [];
+var deck = [];   // カード表示中の並び（スナップショット。暗記+1しても並びは変わらない）
+var editingId = null;
+var storageOK = true;
+var importMode = "append";
+
+/* ============ 保存 / 読込（使えない環境ではメモリのみで動作） ============ */
+function detectStorage(){
+  try{
+    if(typeof localStorage === "undefined") return false;
+    localStorage.setItem("__vt","1"); localStorage.removeItem("__vt");
+    return true;
+  }catch(e){ return false; }
+}
+function saveData(){
+  if(!storageOK) return;
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(cards)); }
+  catch(e){ storageOK = false; showBanner(); }
+}
+function loadData(){
+  if(!storageOK) return null;
+  try{
+    var raw = localStorage.getItem(STORE_KEY);
+    if(raw) return JSON.parse(raw);
+  }catch(e){ storageOK = false; }
+  return null;
+}
+
+/* ============ ユーティリティ ============ */
+function pad(n){ return String(n).padStart(3,"0"); }
+function newId(){ return _idSeq++; }
+function nextNo(){
+  var m = 0;
+  for(var i=0;i<cards.length;i++){ var v = Number(cards[i].no)||0; if(v>m) m=v; }
+  return m+1;
+}
+function el(id){ return document.getElementById(id); }
+function dateStr(){
+  var d=new Date(), p=function(n){return String(n).padStart(2,"0");};
+  return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"_"+p(d.getHours())+p(d.getMinutes());
+}
+function showBanner(){ el("storageWarn").classList.add("show"); }
+var toastTimer=null;
+function toast(msg){
+  var t=el("toast"); t.textContent=msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer=setTimeout(function(){ t.classList.remove("show"); },1600);
+}
+
+/* ============ 絞り込み + 並び替え ============ */
+function getFiltered(){
+  var list = cards.filter(function(c){
+    if(filter.kind==="exact" && c.count!==filter.exact) return false;
+    if(filter.kind==="range"){
+      if(filter.min!=null && c.count<filter.min) return false;
+      if(filter.max!=null && c.count>filter.max) return false;
+    }
+    if(filter.text){
+      var t=filter.text.toLowerCase();
+      var hay=((c.english||"")+" "+(c.japanese||"")+" "+(c.comment||"")).toLowerCase();
+      if(hay.indexOf(t)===-1) return false;
+    }
+    return true;
+  });
+  if(sort==="no")         list.sort(function(a,b){ return (Number(a.no)||0)-(Number(b.no)||0); });
+  else if(sort==="count-asc")  list.sort(function(a,b){ return a.count-b.count || (Number(a.no)-Number(b.no)); });
+  else if(sort==="count-desc") list.sort(function(a,b){ return b.count-a.count || (Number(a.no)-Number(b.no)); });
+  else if(sort==="shuffle"){
+    var order={}; shuffleOrder.forEach(function(id,i){ order[id]=i; });
+    list.sort(function(a,b){ return (order[a._id]==null?1e9:order[a._id])-(order[b._id]==null?1e9:order[b._id]); });
+  }
+  return list;
+}
+function reshuffle(){
+  var ids = cards.map(function(c){ return c._id; });
+  for(var i=ids.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1)); var tmp=ids[i]; ids[i]=ids[j]; ids[j]=tmp; }
+  shuffleOrder = ids;
+}
+/* カード表示の並びを作り直す（フィルタ・並び替え・取り込み時などに呼ぶ）。
+   暗記+1/-1では呼ばないので、マークしても表示中のカードが消えたり飛んだりしない。 */
+function rebuildDeck(){ deck = getFiltered(); idx = 0; revealed = false; }
+
+/* ============ 暗記回数チップ（0回/1回/2回… を動的生成） ============ */
+function currentMaxCount(){ var m=0; for(var i=0;i<cards.length;i++){ if(cards[i].count>m) m=cards[i].count; } return m; }
+function applyChipActive(container){
+  container.querySelectorAll(".chip").forEach(function(b){
+    var on=false;
+    if(b.dataset.qf==="all")        on=(filter.kind==="all");
+    else if(b.dataset.qf==="exact") on=(filter.kind==="exact" && Number(b.dataset.count)===filter.exact);
+    else if(b.dataset.qf==="range") on=(filter.kind==="range");
+    b.classList.toggle("on", on);
+  });
+}
+function buildChipSet(container, includeRange){
+  container.innerHTML="";
+  var hi=Math.min(currentMaxCount(),12);   // 0〜最大回数（多すぎる場合は12まで。それ以上は「範囲指定」で）
+  var add=function(label,qf,count){
+    var b=document.createElement("button");
+    b.type="button"; b.className="chip"; b.textContent=label;
+    b.dataset.qf=qf; if(count!=null) b.dataset.count=count;
+    container.appendChild(b);
+  };
+  add("すべて","all",null);
+  for(var n=0;n<=hi;n++){ add(n===0?"未暗記":(n+"回"),"exact",n); }
+  if(includeRange) add("範囲指定","range",null);
+  applyChipActive(container);
+}
+function renderCountChips(){ buildChipSet(el("cardQf"), false); buildChipSet(el("listQf"), true); }
+
+/* チップ／すべて／範囲 をタップしたときの共通処理 */
+function applyQf(b, isList){
+  var qf=b.dataset.qf;
+  if(qf==="all"){ filter.kind="all"; filter.min=null; filter.max=null; }
+  else if(qf==="exact"){ filter.kind="exact"; filter.exact=Number(b.dataset.count); filter.min=null; filter.max=null; }
+  else if(qf==="range"){ filter.kind="range"; }
+  rebuildDeck(); renderAll();
+  if(qf==="range" && isList) setTimeout(function(){ el("rangeMin").focus(); },0);
+}
+
+/* ============ カード表示 ============ */
+function renderCard(){
+  var list = deck;
+  var fc = el("flashcard");
+  if(list.length===0){
+    el("cardNo").style.display="none";
+    el("cardCount").style.display="none";
+    el("cardPrompt").style.display="none";
+    fc.querySelector(".answer").style.display="none";
+    fc.querySelector(".flip-hint").style.display="none";
+    var em=el("cardEmpty"); em.style.display="block";
+    em.textContent = cards.length===0
+      ? "単語がありません。「取り込み」タブからCSVを読み込んでください。"
+      : "条件に合う単語がありません。";
+    el("cardProgress").textContent = "0 / 0";
+    setDisabled(["btnPrev","btnNext","btnPlus","btnMinus"], true);
+    fc.classList.remove("revealed");
+    return;
+  }
+  el("cardEmpty").style.display="none";
+  el("cardNo").style.display="";
+  el("cardCount").style.display="";
+  el("cardPrompt").style.display="";
+  fc.querySelector(".flip-hint").style.display="";
+  setDisabled(["btnPrev","btnNext","btnPlus","btnMinus"], false);
+
+  if(idx>=list.length) idx=0;
+  if(idx<0) idx=list.length-1;
+  var c = list[idx];
+
+  el("cardNo").textContent = "No."+pad(c.no);
+  el("cardCount").textContent = "暗記 "+c.count+"回";
+  el("cardPrompt").textContent = (dir==="e2j") ? c.english : c.japanese;
+  el("cardAnswerMain").textContent = (dir==="e2j") ? c.japanese : c.english;
+  el("cardComment").textContent = c.comment || "";
+  fc.classList.toggle("revealed", revealed);
+  el("cardProgress").textContent = (idx+1)+" / "+list.length;
+}
+function setDisabled(ids, v){ ids.forEach(function(id){ el(id).disabled=v; }); }
+
+/* ============ 一覧表示 ============ */
+function mkBtn(label, act, id, cls){
+  var b=document.createElement("button");
+  b.type="button"; b.className=cls; b.textContent=label;
+  b.dataset.act=act; b.dataset.id=id; return b;
+}
+function renderList(){
+  var tbody = el("cardTbody"); tbody.innerHTML="";
+  var list = getFiltered();
+  el("listMeta").textContent = "表示 "+list.length+"件 ／ 全 "+cards.length+"件";
+
+  if(list.length===0){
+    var tr=document.createElement("tr"); tr.className="empty-row";
+    var td=document.createElement("td"); td.colSpan=6;
+    td.textContent = cards.length===0 ? "単語がありません。「取り込み」タブから読み込むか、新規カードを追加してください。" : "条件に合う単語がありません。";
+    tr.appendChild(td); tbody.appendChild(tr); return;
+  }
+  list.forEach(function(c){
+    var tr=document.createElement("tr");
+    var tdNo=document.createElement("td"); tdNo.className="c-no"; tdNo.textContent=pad(c.no);
+    var tdEn=document.createElement("td"); tdEn.className="c-en"; tdEn.textContent=c.english;
+    var tdJa=document.createElement("td"); tdJa.textContent=c.japanese;
+    var tdCo=document.createElement("td"); tdCo.className="c-com"; tdCo.textContent=c.comment; tdCo.title=c.comment;
+    var tdCnt=document.createElement("td"); tdCnt.className="c-cnt";
+      var dec=mkBtn("−","dec",c._id,"cnt-btn");
+      var val=document.createElement("span"); val.className="cnt-val"; val.id="count-"+c._id; val.textContent=c.count;
+      var inc=mkBtn("＋","inc",c._id,"cnt-btn");
+      tdCnt.appendChild(dec); tdCnt.appendChild(val); tdCnt.appendChild(inc);
+    var tdAct=document.createElement("td");
+      tdAct.appendChild(mkBtn("編集","edit",c._id,"row-btn"));
+    tr.appendChild(tdNo); tr.appendChild(tdEn); tr.appendChild(tdJa);
+    tr.appendChild(tdCo); tr.appendChild(tdCnt); tr.appendChild(tdAct);
+    tbody.appendChild(tr);
+  });
+}
+
+/* ============ 絞り込みUIの状態反映 ============ */
+function updateFilterUI(){
+  document.querySelectorAll("#dirSeg button").forEach(function(b){ b.classList.toggle("on", b.dataset.dir===dir); });
+  el("rangeBox").classList.toggle("show", filter.kind==="range");
+  document.querySelectorAll("#sortChips .chip").forEach(function(b){ b.classList.toggle("on", b.dataset.sort===sort); });
+  document.querySelectorAll("#modeChips .chip").forEach(function(b){ b.classList.toggle("on", b.dataset.mode===importMode); });
+  // カード側の注記
+  var note="";
+  if(filter.kind==="exact"){ note=(filter.exact===0?"未暗記":filter.exact+"回")+" のみ表示"; }
+  else if(filter.kind==="range"){
+    var a=filter.min!=null?filter.min:"", b2=filter.max!=null?filter.max:"";
+    note="回数指定："+a+"〜"+b2+" 回";
+  }else if(filter.text){ note="検索：\""+filter.text+"\""; }
+  el("cardFilterNote").textContent=note;
+}
+
+function renderAll(){ renderCountChips(); renderCard(); renderList(); updateFilterUI(); }
+
+/* ============ 表示切替 ============ */
+function setView(v){
+  document.querySelectorAll(".tab").forEach(function(t){
+    var on = t.dataset.view===v;
+    t.setAttribute("aria-selected", on?"true":"false");
+  });
+  document.querySelectorAll(".view").forEach(function(s){ s.classList.remove("active"); });
+  el("view-"+v).classList.add("active");
+  if(v==="card"){ renderCard(); setTimeout(function(){ el("flashcard").focus(); },0); }
+  else if(v==="list"){ renderList(); }
+  else if(v==="import"){ updatePreview(); }
+}
+
+/* ============ CSV 解析 ============ */
+function parseCSV(text){
+  var rows=[], row=[], field="", i=0, inQ=false;
+  text = text.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n").replace(/\r/g,"\n");
+  while(i<text.length){
+    var c=text[i];
+    if(inQ){
+      if(c==='"'){ if(text[i+1]==='"'){ field+='"'; i+=2; continue; } inQ=false; i++; continue; }
+      field+=c; i++; continue;
+    }else{
+      if(c==='"'){ inQ=true; i++; continue; }
+      if(c===','){ row.push(field); field=""; i++; continue; }
+      if(c==='\n'){ row.push(field); rows.push(row); row=[]; field=""; i++; continue; }
+      field+=c; i++; continue;
+    }
+  }
+  row.push(field); rows.push(row);
+  if(rows.length && rows[rows.length-1].length===1 && rows[rows.length-1][0]==="") rows.pop();
+  return rows;
+}
+function csvToCards(rows, autoStart){
+  if(!rows.length) return [];
+  var norm=function(s){ return (s||"").trim().toLowerCase().replace(/\uFEFF/g,""); };
+  var keys={
+    no:["番号","no","no.","number","id","#"],
+    english:["英語","english","en","word","表面","front","単語"],
+    japanese:["日本語","japanese","ja","意味","裏面","back","訳"],
+    comment:["コメント","comment","memo","メモ","note","備考","解説"],
+    count:["暗記回数","回数","count"]
+  };
+  var first=rows[0].map(norm), isHeader=false, colMap={};
+  first.forEach(function(cell,i){
+    for(var k in keys){ if(keys[k].indexOf(cell)!==-1){ colMap[k]=i; isHeader=true; } }
+  });
+  var dataRows, map;
+  if(isHeader){ dataRows=rows.slice(1); map=colMap; }
+  else{
+    dataRows=rows;
+    var col0num=rows.every(function(r){ return r[0]!=null && r[0].trim()!=="" && /^\d+$/.test(r[0].trim()); });
+    map = col0num ? {no:0,english:1,japanese:2,comment:3,count:4} : {english:0,japanese:1,comment:2,count:3};
+  }
+  var out=[], auto=autoStart||1;
+  dataRows.forEach(function(r){
+    if(r.length===1 && r[0].trim()==="") return;
+    var get=function(k){ return (map[k]!=null && r[map[k]]!=null) ? r[map[k]].trim() : ""; };
+    var eng=get("english"), ja=get("japanese"), com=get("comment");
+    if(eng==="" && ja==="" && com==="") return;
+    var no = (map.no!=null) ? parseInt(get("no"),10) : NaN;
+    if(!Number.isFinite(no)) no=auto++;
+    var cnt = (map.count!=null) ? parseInt(get("count"),10) : 0;
+    if(!Number.isFinite(cnt) || cnt<0) cnt=0;
+    out.push({no:no, english:eng, japanese:ja, comment:com, count:cnt});
+  });
+  return out;
+}
+
+/* ============ CSV 書き出し ============ */
+function toCSV(arr){
+  var esc=function(v){ v=(v==null?"":String(v)); if(/[",\n]/.test(v)){ v='"'+v.replace(/"/g,'""')+'"'; } return v; };
+  var lines=["番号,英語,日本語,コメント,暗記回数"];
+  arr.forEach(function(c){ lines.push([c.no,c.english,c.japanese,c.comment,c.count].map(esc).join(",")); });
+  return "\uFEFF"+lines.join("\r\n");
+}
+function download(filename, text){
+  try{
+    var blob=new Blob([text],{type:"text/csv;charset=utf-8"});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement("a"); a.href=url; a.download=filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); },1000);
+    return true;
+  }catch(e){ return false; }
+}
+
+/* ============ 取り込みプレビュー ============ */
+function updatePreview(){
+  var txt=el("csvText").value;
+  var pv=el("importPreview");
+  if(!txt.trim()){ pv.textContent=""; return; }
+  var mapped=csvToCards(parseCSV(txt), 1);
+  if(!mapped.length){ pv.textContent="読み取れる単語がありません。形式を確認してください。"; return; }
+  var ex=mapped.slice(0,3).map(function(c){ return "No."+c.no+" "+c.english+" / "+c.japanese; }).join("　｜　");
+  pv.textContent = mapped.length+"件を取り込みます（例: "+ex+" …）";
+}
+
+/* ============ 編集モーダル ============ */
+function openEdit(id){
+  var c=cards.filter(function(x){ return x._id===id; })[0]; if(!c) return;
+  editingId=id;
+  el("edNo").value=c.no; el("edCount").value=c.count;
+  el("edEng").value=c.english; el("edJa").value=c.japanese; el("edComment").value=c.comment;
+  el("editModal").classList.add("open");
+  setTimeout(function(){ el("edEng").focus(); },0);
+}
+function closeEdit(){ el("editModal").classList.remove("open"); editingId=null; }
+function saveEdit(){
+  var c=cards.filter(function(x){ return x._id===editingId; })[0]; if(!c) return;
+  var no=parseInt(el("edNo").value,10); if(Number.isFinite(no)&&no>0) c.no=no;
+  var cnt=parseInt(el("edCount").value,10); c.count=(Number.isFinite(cnt)&&cnt>=0)?cnt:0;
+  c.english=el("edEng").value.trim();
+  c.japanese=el("edJa").value.trim();
+  c.comment=el("edComment").value.trim();
+  saveData(); closeEdit(); rebuildDeck(); renderAll(); toast("保存しました");
+}
+function deleteEdit(){
+  if(!confirm("このカードを削除しますか？")) return;
+  cards=cards.filter(function(x){ return x._id!==editingId; });
+  saveData(); closeEdit(); rebuildDeck(); renderAll(); toast("削除しました");
+}
+
+/* ============ イベント登録 ============ */
+function wire(){
+  // タブ
+  document.querySelectorAll(".tab").forEach(function(t){
+    t.addEventListener("click", function(){ setView(t.dataset.view); });
+  });
+
+  // 出題方向
+  el("dirSeg").addEventListener("click", function(e){
+    var b=e.target.closest("button[data-dir]"); if(!b) return;
+    dir=b.dataset.dir; revealed=false; renderCard(); updateFilterUI();
+  });
+
+  // 暗記回数チップ（0回/1回/2回…・すべて・範囲指定）
+  el("cardQf").addEventListener("click", function(e){
+    var b=e.target.closest(".chip[data-qf]"); if(!b) return; applyQf(b, false);
+  });
+  el("listQf").addEventListener("click", function(e){
+    var b=e.target.closest(".chip[data-qf]"); if(!b) return; applyQf(b, true);
+  });
+  // 範囲入力
+  function readRange(){
+    var mn=parseInt(el("rangeMin").value,10), mx=parseInt(el("rangeMax").value,10);
+    filter.min=Number.isFinite(mn)?mn:null;
+    filter.max=Number.isFinite(mx)?mx:null;
+    filter.kind="range"; rebuildDeck(); renderAll();
+  }
+  el("rangeMin").addEventListener("input", readRange);
+  el("rangeMax").addEventListener("input", readRange);
+
+  // 検索
+  el("searchText").addEventListener("input", function(){
+    filter.text=el("searchText").value.trim(); rebuildDeck(); renderAll();
+  });
+
+  // 並び替え
+  el("sortChips").addEventListener("click", function(e){
+    var b=e.target.closest(".chip[data-sort]"); if(!b) return;
+    sort=b.dataset.sort; if(sort==="shuffle") reshuffle();
+    rebuildDeck(); renderAll();
+  });
+
+  // カード操作（めくるはカードのタップで行う）
+  el("btnPrev").addEventListener("click", function(){ var n=deck.length; if(!n)return; idx=(idx-1+n)%n; revealed=false; renderCard(); });
+  el("btnNext").addEventListener("click", function(){ var n=deck.length; if(!n)return; idx=(idx+1)%n; revealed=false; renderCard(); });
+  el("flashcard").addEventListener("click", function(){ if(deck.length){ revealed=!revealed; renderCard(); } });
+  el("flashcard").addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); if(deck.length){ revealed=!revealed; renderCard(); } } });
+  el("btnPlus").addEventListener("click", function(){
+    if(!deck.length)return; var c=deck[idx];
+    c.count++; saveData(); renderCard(); renderCountChips();
+  });
+  el("btnMinus").addEventListener("click", function(){
+    if(!deck.length)return; var c=deck[idx];
+    c.count=Math.max(0,c.count-1); saveData(); renderCard(); renderCountChips();
+  });
+
+  // 一覧の行内操作（イベント委譲）
+  el("cardTbody").addEventListener("click", function(e){
+    var b=e.target.closest("button"); if(!b) return;
+    var id=Number(b.dataset.id);
+    var c=cards.filter(function(x){ return x._id===id; })[0]; if(!c) return;
+    if(b.dataset.act==="edit"){ openEdit(id); }
+    else if(b.dataset.act==="inc"){ c.count++; saveData(); var s=el("count-"+id); if(s)s.textContent=c.count; syncCard(id); renderCountChips(); }
+    else if(b.dataset.act==="dec"){ c.count=Math.max(0,c.count-1); saveData(); var s2=el("count-"+id); if(s2)s2.textContent=c.count; syncCard(id); renderCountChips(); }
+  });
+
+  // 新規追加
+  el("btnAddCard").addEventListener("click", function(){
+    var c={no:nextNo(), english:"", japanese:"", comment:"", count:0, _id:newId()};
+    cards.push(c); saveData(); reshuffle(); rebuildDeck(); renderAll(); openEdit(c._id);
+  });
+
+  // モーダル
+  el("btnEdSave").addEventListener("click", saveEdit);
+  el("btnEdCancel").addEventListener("click", closeEdit);
+  el("btnEdDelete").addEventListener("click", deleteEdit);
+  el("editModal").addEventListener("click", function(e){ if(e.target===el("editModal")) closeEdit(); });
+  document.addEventListener("keydown", function(e){ if(e.key==="Escape" && el("editModal").classList.contains("open")) closeEdit(); });
+
+  // 取り込み
+  el("csvText").addEventListener("input", updatePreview);
+  el("modeChips").addEventListener("click", function(e){
+    var b=e.target.closest(".chip[data-mode]"); if(!b) return;
+    importMode=b.dataset.mode; updateFilterUI();
+  });
+  el("fileInput").addEventListener("change", function(e){
+    var f=e.target.files[0]; if(!f) return;
+    var enc=el("encSelect").value;
+    var reader=new FileReader();
+    reader.onload=function(){
+      var text="";
+      try{ var useEnc=(enc==="shift_jis")?"shift_jis":"utf-8"; text=new TextDecoder(useEnc).decode(new Uint8Array(reader.result)); }
+      catch(err){ toast("この端末では文字コード変換ができませんでした"); text=""; }
+      el("csvText").value=text; updatePreview();
+    };
+    reader.readAsArrayBuffer(f);
+  });
+  el("btnImport").addEventListener("click", function(){
+    var rows=parseCSV(el("csvText").value);
+    var start=(importMode==="replace")?1:nextNo();
+    var mapped=csvToCards(rows, start);
+    if(!mapped.length){ toast("取り込める単語がありません"); return; }
+    mapped=mapped.map(function(o){ o._id=newId(); return o; });
+    if(importMode==="replace"){ cards=mapped; } else { cards=cards.concat(mapped); }
+    saveData(); reshuffle(); rebuildDeck(); renderAll();
+    el("csvText").value=""; updatePreview();
+    setView("list"); toast(mapped.length+"件を取り込みました");
+  });
+  el("btnTemplate").addEventListener("click", function(){
+    var tpl="\uFEFF番号,英語,日本語,コメント,暗記回数\r\n1,predict,予言する・予測する,\"「前もって(pre)」＋「言う(dict)」\",0\r\n2,concentrate,集中する,,0\r\n";
+    if(!download("vocab_template.csv", tpl)) toast("ダウンロードできませんでした");
+  });
+  el("btnExport").addEventListener("click", function(){
+    var text=toCSV(cards);
+    el("exportArea").value=text; el("exportArea").classList.add("show");
+    download("vocab_"+dateStr()+".csv", text);
+    toast("書き出しました");
+  });
+}
+function syncCard(id){
+  if(deck.length && deck[idx] && deck[idx]._id===id){ renderCard(); }
+}
+
+/* ============ 初期化 ============ */
+(function init(){
+  storageOK = detectStorage();
+  var loaded = loadData();
+  if(loaded && loaded.length){
+    cards = loaded;
+    var mx=0; cards.forEach(function(c){ if(c._id>mx) mx=c._id; });
+    _idSeq = mx+1;
+  }else{
+    cards = SAMPLE.map(function(o){ o=JSON.parse(JSON.stringify(o)); o._id=newId(); return o; });
+    saveData();
+  }
+  reshuffle();
+  rebuildDeck();
+  wire();
+  if(!storageOK) showBanner();
+  setView("card");
+  renderAll();
+})();
+</script>
+</body>
+</html>
