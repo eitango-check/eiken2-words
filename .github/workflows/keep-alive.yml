@@ -1,0 +1,18 @@
+name: keep-supabase-alive
+
+on:
+  schedule:
+    - cron: "0 0 * * *"     # 毎日 00:00 UTC (= 09:00 JST) に実行
+  workflow_dispatch:          # 「Run workflow」で手動実行も可能
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase to keep the database active
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            "https://vlklflxjqthtdjqlzmyv.supabase.co/rest/v1/cards?select=no&limit=1" \
+            -H "apikey: sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi")
+          echo "HTTP status: $code"
+          test "$code" = "200"
