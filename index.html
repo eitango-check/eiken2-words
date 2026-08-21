@@ -131,7 +131,17 @@
   .card-empty{text-align:center;color:var(--muted);font-size:1.4rem;padding:40px 10px}
 
   .progress{text-align:right;color:var(--muted);font-family:var(--mono);font-size:1.05rem;
-    max-width:760px;margin:12px auto 0}
+    max-width:760px;margin:0 auto}
+  .slider-row{max-width:760px;margin:16px auto 0;display:flex;flex-direction:column;gap:6px}
+  .card-slider{width:100%;height:40px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer;margin:0}
+  .card-slider:focus{outline:none}
+  .card-slider::-webkit-slider-runnable-track{height:8px;border-radius:999px;background:var(--line)}
+  .card-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:34px;height:34px;border-radius:50%;background:var(--teal);margin-top:-13px;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.28)}
+  .card-slider::-moz-range-track{height:8px;border-radius:999px;background:var(--line)}
+  .card-slider::-moz-range-thumb{width:34px;height:34px;border-radius:50%;background:var(--teal);border:3px solid #fff}
+  .card-slider:disabled{opacity:.4}
+  .sync-detail{max-width:1160px;margin:0 auto 8px;color:var(--danger);font-size:.8rem;font-family:var(--mono);word-break:break-all}
+  .sync-detail:empty{display:none}
   .controls{
     display:grid;grid-template-columns:1fr 1fr;gap:12px;
     max-width:760px;margin:18px auto 0;
@@ -234,6 +244,7 @@
   <div class="banner" id="storageWarn">
     ⚠ このブラウザでは暗記回数の保存ができない可能性があります。「取り込み」タブの<strong>CSVで書き出し</strong>でこまめにバックアップしてください。
   </div>
+  <div class="sync-detail" id="syncDetail"></div>
 
   <!-- ===== カード ===== -->
   <section class="view active" id="view-card">
@@ -264,7 +275,10 @@
       </div>
     </div>
 
-    <div class="progress" id="cardProgress">1 / 1</div>
+    <div class="slider-row">
+      <input type="range" id="cardSlider" class="card-slider" min="1" max="1" value="1" aria-label="カード位置">
+      <div class="progress" id="cardProgress">1 / 1</div>
+    </div>
 
     <div class="controls">
       <button class="btn" id="btnPrev">◀ 前へ</button>
@@ -434,11 +448,12 @@ var lastSaved = null;
 /* ============ サーバー設定（複数台で共有する場合） ============ */
 /* 下の2つに値を入れておくと、全端末が最初から共有設定になります（アプリ内の
    「取り込み」タブから設定した場合はそちらが優先されます）。 */
-var SUPABASE_URL_DEFAULT = "https://vlklflxjqthtdjqlzmyv.supabase.co";   // 例: "https://xxxx.supabase.co"
-var SUPABASE_KEY_DEFAULT  = "sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi";   // anon public key
+var SUPABASE_URL_DEFAULT = "https://vlklflxjqthtdjqlzmyv.supabase.co";
+var SUPABASE_KEY_DEFAULT  = "sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi";   // ★同期エラーが出る場合はlegacy anonキー(eyJ...で始まる)に差し替える
 var CFG_KEY = "tv_vocab_cfg_v1";
 var SB = { url:"", key:"" };
 var syncState = "ok";            // ok | syncing | error
+var lastError = "";              // 直近の同期エラー内容（原因切り分け用）
 function loadConfig(){
   var url=SUPABASE_URL_DEFAULT, key=SUPABASE_KEY_DEFAULT;
   try{ var raw=localStorage.getItem(CFG_KEY); if(raw){ var c=JSON.parse(raw); if(c.url)url=c.url; if(c.key)key=c.key; } }catch(e){}
@@ -456,7 +471,7 @@ function sbHeaders(extra){
 }
 function sbFetchAll(){
   return fetch(SB.url+"/rest/v1/cards?select=no,english,japanese,comment,count&order=no.asc", { headers:sbHeaders() })
-    .then(function(r){ if(!r.ok) throw new Error("load "+r.status); return r.json(); });
+    .then(function(r){ if(!r.ok){ return r.text().then(function(t){ throw new Error("HTTP "+r.status+" "+String(t).slice(0,140)); }); } return r.json(); });
 }
 function sbUpsert(list){
   var body=list.map(function(c){ return {no:c.no, english:c.english, japanese:c.japanese, comment:c.comment, count:c.count}; });
@@ -510,7 +525,7 @@ function pullFromServer(hardReplace){
     saveData();
     reconcileAfterSync();
     lastSaved=new Date(); markSync("ok");
-  }).catch(function(e){ markSync("error"); throw e; });
+  }).catch(function(e){ lastError=(e&&e.message)||"error"; markSync("error"); throw e; });
 }
 function replaceLocalWithRows(rows){
   cards = rows.map(function(r){ return { _id:newId(), no:Number(r.no), english:r.english||"", japanese:r.japanese||"", comment:r.comment||"", count:Number(r.count)||0 }; });
@@ -582,6 +597,8 @@ function updateSaveStatus(){
     if(storageOK){ s.textContent="💾 保存済み（"+cards.length+"語"+t+"）"; s.className="save-status ok"; }
     else { s.textContent="⚠ この画面では保存されません"; s.className="save-status ng"; }
   }
+  var d=el("syncDetail");
+  if(d){ d.textContent = (serverOn() && syncState==="error" && lastError) ? ("詳細: "+lastError) : ""; }
   var rb=el("btnRefresh"); if(rb) rb.style.display = serverOn() ? "" : "none";
 }
 function loadData(){
@@ -698,6 +715,7 @@ function renderCard(){
       ? "単語がありません。「取り込み」タブからCSVを読み込んでください。"
       : "条件に合う単語がありません。";
     el("cardProgress").textContent = "0 / 0";
+    el("cardSlider").max=1; el("cardSlider").value=1; el("cardSlider").disabled=true;
     setDisabled(["btnPrev","btnNext","btnPlus","btnMinus"], true);
     fc.classList.remove("revealed");
     return;
@@ -720,6 +738,7 @@ function renderCard(){
   el("cardComment").textContent = c.comment || "";
   fc.classList.toggle("revealed", revealed);
   el("cardProgress").textContent = (idx+1)+" / "+list.length;
+  var sl=el("cardSlider"); sl.disabled=false; sl.max=list.length; sl.value=idx+1;
 }
 function setDisabled(ids, v){ ids.forEach(function(id){ el(id).disabled=v; }); }
 
@@ -950,6 +969,11 @@ function wire(){
   el("btnNext").addEventListener("click", function(){ var n=deck.length; if(!n)return; idx=(idx+1)%n; revealed=false; renderCard(); });
   el("flashcard").addEventListener("click", function(){ if(deck.length){ revealed=!revealed; renderCard(); } });
   el("flashcard").addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); if(deck.length){ revealed=!revealed; renderCard(); } } });
+  el("cardSlider").addEventListener("input", function(){
+    if(!deck.length) return;
+    var v=parseInt(el("cardSlider").value,10)||1;
+    idx=Math.min(Math.max(0,v-1), deck.length-1); revealed=false; renderCard();
+  });
   el("btnPlus").addEventListener("click", function(){
     if(!deck.length)return; var c=deck[idx];
     c.count++; saveData(); serverIncr(c,1); renderCard(); renderCountChips();
@@ -1065,4 +1089,3 @@ function syncCard(id){
 </script>
 </body>
 </html>
-
