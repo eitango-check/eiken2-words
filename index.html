@@ -449,7 +449,7 @@ var lastSaved = null;
 /* 下の2つに値を入れておくと、全端末が最初から共有設定になります（アプリ内の
    「取り込み」タブから設定した場合はそちらが優先されます）。 */
 var SUPABASE_URL_DEFAULT = "https://vlklflxjqthtdjqlzmyv.supabase.co";
-var SUPABASE_KEY_DEFAULT  = "sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi";   // ★同期エラーが出る場合はlegacy anonキー(eyJ...で始まる)に差し替える
+var SUPABASE_KEY_DEFAULT  = "sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi";   // 公開用キー（publishable key）
 var CFG_KEY = "tv_vocab_cfg_v1";
 var SB = { url:"", key:"" };
 var syncState = "ok";            // ok | syncing | error
@@ -469,12 +469,19 @@ function sbHeaders(extra){
   if(extra) for(var k in extra) h[k]=extra[k];
   return h;
 }
-function sbFetchAll(){
-  return fetch(SB.url+"/rest/v1/cards?select=no,english,japanese,comment,count&order=no.asc", { headers:sbHeaders() })
-    .then(function(r){ if(!r.ok){ return r.text().then(function(t){ throw new Error("HTTP "+r.status+" "+String(t).slice(0,140)); }); } return r.json(); });
+function sbFetchAll(){   // 1回の取得上限(1000件)を超えても全件そろえる
+  var size=1000, all=[];
+  function page(offset){
+    return fetch(SB.url+"/rest/v1/cards?select=no,english,japanese,comment,count&order=no.asc&limit="+size+"&offset="+offset, { headers:sbHeaders(), cache:"no-store" })
+      .then(function(r){ if(!r.ok){ return r.text().then(function(t){ throw new Error("HTTP "+r.status+" "+String(t).slice(0,140)); }); } return r.json(); })
+      .then(function(rows){ all=all.concat(rows); return rows.length<size ? all : page(offset+size); });
+  }
+  return page(0);
 }
 function sbUpsert(list){
-  var body=list.map(function(c){ return {no:c.no, english:c.english, japanese:c.japanese, comment:c.comment, count:c.count}; });
+  var byNo={};   // 同じ番号が2つあるとサーバーに拒否されるので、後のほうを採用
+  list.forEach(function(c){ byNo[c.no]={no:c.no, english:c.english, japanese:c.japanese, comment:c.comment, count:c.count}; });
+  var body=Object.keys(byNo).map(function(k){ return byNo[k]; });
   return fetch(SB.url+"/rest/v1/cards", { method:"POST", headers:sbHeaders({ "Prefer":"resolution=merge-duplicates,return=minimal" }), body:JSON.stringify(body) })
     .then(function(r){ if(!r.ok) throw new Error("upsert "+r.status); });
 }
@@ -482,50 +489,89 @@ function sbDelete(no){
   return fetch(SB.url+"/rest/v1/cards?no=eq."+encodeURIComponent(no), { method:"DELETE", headers:sbHeaders({ "Prefer":"return=minimal" }) })
     .then(function(r){ if(!r.ok) throw new Error("delete "+r.status); });
 }
-function sbDeleteAll(){
-  return fetch(SB.url+"/rest/v1/cards?no=gte.0", { method:"DELETE", headers:sbHeaders({ "Prefer":"return=minimal" }) })
-    .then(function(r){ if(!r.ok) throw new Error("deleteAll "+r.status); });
+function sbDeleteMany(nos){   // 指定した番号だけを100件ずつ削除
+  if(!nos.length) return Promise.resolve();
+  var head=nos.slice(0,100), rest=nos.slice(100);
+  return fetch(SB.url+"/rest/v1/cards?no=in.("+head.join(",")+")", { method:"DELETE", headers:sbHeaders({ "Prefer":"return=minimal" }) })
+    .then(function(r){ if(!r.ok) throw new Error("delete "+r.status); return sbDeleteMany(rest); });
 }
 function sbIncrement(no, delta){
   return fetch(SB.url+"/rest/v1/rpc/increment_count", { method:"POST", headers:sbHeaders(), body:JSON.stringify({p_no:no, p_delta:delta}) })
     .then(function(r){ if(!r.ok) throw new Error("rpc "+r.status); });
 }
 
+/* ---- 未送信の暗記回数（休止中・Wi-Fi切れの＋1を端末に残し、つながったら送る） ---- */
+var PEND_KEY="tv_vocab_pending_v1";
+var pending={};                  // {番号: まだ送れていない増減}
+var incrSeq=0;                   // 取得中に＋1が押されたかを見分ける
+var flushChain=Promise.resolve();
+function loadPending(){ try{ pending=JSON.parse(localStorage.getItem(PEND_KEY)||"{}")||{}; }catch(e){ pending={}; } }
+function addPending(no, delta){
+  var v=(pending[no]||0)+delta;
+  if(v) pending[no]=v; else delete pending[no];
+  try{ localStorage.setItem(PEND_KEY, JSON.stringify(pending)); }catch(e){}
+}
+function clearPending(snap){ Object.keys(snap).forEach(function(no){ addPending(no, -snap[no]); }); }
+function copyPending(){ return JSON.parse(JSON.stringify(pending)); }
+function flushPending(){         // 1件ずつ順番に送る。失敗した分は残る
+  function step(){
+    var nos=Object.keys(pending); if(!nos.length) return null;
+    var no=nos[0], d=pending[no];
+    return sbIncrement(Number(no), d).then(function(){ addPending(no, -d); return step(); });
+  }
+  flushChain=flushChain.catch(function(){}).then(step);
+  return flushChain;
+}
+function syncOk(){ lastSaved=new Date(); lastError=""; markSync("ok"); }
+function syncFail(e){ lastError=(e&&e.message)||"error"; markSync("error"); }
+
 /* ---- 書き込み（ローカル更新済みの後に呼ぶ。失敗しても表示で分かる） ---- */
 function serverIncr(card, delta){
-  if(!serverOn()) return; markSync("syncing");
-  sbIncrement(card.no, delta).then(function(){ lastSaved=new Date(); markSync("ok"); }).catch(function(){ markSync("error"); });
+  if(!serverOn()) return;
+  incrSeq++; addPending(card.no, delta); markSync("syncing");
+  flushPending().then(syncOk).catch(syncFail);
 }
 function serverUpsertCard(card, oldNo){
   if(!serverOn()) return; markSync("syncing");
-  var chain = (oldNo!=null && oldNo!==card.no) ? sbDelete(oldNo).then(function(){ return sbUpsert([card]); }) : sbUpsert([card]);
-  chain.then(function(){ lastSaved=new Date(); markSync("ok"); }).catch(function(){ markSync("error"); });
+  flushPending().then(function(){ return sbUpsert([card]); })
+    .then(function(){ return (oldNo!=null && oldNo!==card.no) ? sbDelete(oldNo) : null; })
+    .then(syncOk).catch(syncFail);
 }
 function serverDeleteNo(no){
   if(!serverOn()) return; markSync("syncing");
-  sbDelete(no).then(function(){ lastSaved=new Date(); markSync("ok"); }).catch(function(){ markSync("error"); });
+  if(pending[no]) addPending(no, -pending[no]);
+  sbDelete(no).then(syncOk).catch(syncFail);
 }
 function serverAppend(list){
   if(!serverOn() || !list.length) return; markSync("syncing");
-  sbUpsert(list).then(function(){ lastSaved=new Date(); markSync("ok"); }).catch(function(){ markSync("error"); });
+  flushPending().then(function(){ return sbUpsert(list); }).then(syncOk).catch(syncFail);
 }
 function serverReplaceFull(list){   // Promiseを返す（設定画面から使う）
   if(!serverOn()) return Promise.reject(new Error("no server"));
+  if(!list.length) return Promise.reject(new Error("0語では置き換えできません"));   // 全消し防止
   markSync("syncing");
-  return sbDeleteAll().then(function(){ return list.length?sbUpsert(list):null; })
-    .then(function(){ lastSaved=new Date(); markSync("ok"); }).catch(function(e){ markSync("error"); throw e; });
+  var snap={}, keep={};
+  list.forEach(function(c){ keep[c.no]=true; });
+  // 先に書き込み、成功してから余りを消す（途中で通信が切れても単語が消えない）
+  return flushPending().catch(function(){}).then(function(){ snap=copyPending(); return sbUpsert(list); })
+    .then(function(){ clearPending(snap); return sbFetchAll(); })
+    .then(function(rows){ return sbDeleteMany(rows.map(function(r){ return Number(r.no); }).filter(function(no){ return !keep[no]; })); })
+    .then(syncOk).catch(function(e){ syncFail(e); throw e; });
 }
 
 /* ---- 読み込み（サーバー→端末） ---- */
-function pullFromServer(hardReplace){
+function pullFromServer(hardReplace, retry){
   if(!serverOn()) return Promise.resolve();
   markSync("syncing");
-  return sbFetchAll().then(function(rows){
+  var seq;
+  return flushPending().then(function(){ seq=incrSeq; return sbFetchAll(); }).then(function(rows){
+    if(seq!==incrSeq && (retry||0)<5) return pullFromServer(hardReplace, (retry||0)+1);   // 取得中に＋1されたら取り直す
+    if(hardReplace && !rows.length && cards.length) throw new Error("サーバーが0語のため中止しました");
     if(hardReplace) replaceLocalWithRows(rows); else mergeServerRows(rows);
     saveData();
     reconcileAfterSync();
-    lastSaved=new Date(); markSync("ok");
-  }).catch(function(e){ lastError=(e&&e.message)||"error"; markSync("error"); throw e; });
+    syncOk();
+  }).catch(function(e){ syncFail(e); if(!cards.length) renderCard(); throw e; });
 }
 function replaceLocalWithRows(rows){
   cards = rows.map(function(r){ return { _id:newId(), no:Number(r.no), english:r.english||"", japanese:r.japanese||"", comment:r.comment||"", count:Number(r.count)||0 }; });
@@ -536,10 +582,10 @@ function mergeServerRows(rows){
   rows.forEach(function(r){
     var no=Number(r.no); seen[no]=true; var ex=byNo[no];
     if(ex){ ex.english=r.english||""; ex.japanese=r.japanese||""; ex.comment=r.comment||""; ex.count=Number(r.count)||0; }
-    else cards.push({ _id:newId(), no:no, english:r.english||"", japanese:r.japanese||"", comment:r.comment||"", count:Number(r.count)||0 });
+    else { ex={ _id:newId(), no:no, english:r.english||"", japanese:r.japanese||"", comment:r.comment||"", count:Number(r.count)||0 }; byNo[no]=ex; cards.push(ex); }
   });
   if(rows.length>0){   // 空応答で全消ししないための安全策
-    for(var i=cards.length-1;i>=0;i--){ if(!seen[cards[i].no]) cards.splice(i,1); }
+    for(var i=cards.length-1;i>=0;i--){ if(!seen[cards[i].no] || byNo[cards[i].no]!==cards[i]) cards.splice(i,1); }   // 番号の重複も片づける
   }
 }
 function reconcileAfterSync(){   // 同期後、表示中のカード位置をなるべく保つ
@@ -563,13 +609,17 @@ function testAndPull(){
   if(!serverOn()){ cfgStatus("先にURLとキーを保存してください。", false); return; }
   cfgStatus("取得中…", true);
   pullFromServer(true).then(function(){ cfgStatus("サーバーから取得しました（"+cards.length+"語）。", true); })
-    .catch(function(){ cfgStatus("取得に失敗しました。URL / anon key / テーブル設定を確認してください。", false); });
+    .catch(function(e){ cfgStatus("取得できませんでした："+((e&&e.message)||"")+"（この端末の単語はそのままです）", false); });
 }
 function pushToServer(){
   if(!serverOn()){ cfgStatus("先にURLとキーを保存してください。", false); return; }
-  cfgStatus("登録中…", true);
-  serverReplaceFull(cards).then(function(){ cfgStatus("サーバーへ登録しました（"+cards.length+"語）。他の端末は「取得」してください。", true); })
-    .catch(function(){ cfgStatus("登録に失敗しました。URL / anon key / テーブル設定を確認してください。", false); });
+  if(!cards.length){ cfgStatus("この端末には単語がないため、登録できません（サーバーの単語が消えるのを防ぎました）。先に「サーバーから取得」を押してください。", false); return; }
+  cfgStatus("サーバーを確認中…", true);
+  sbFetchAll().then(function(rows){
+    if(rows.length && !confirm("サーバーの"+rows.length+"語を、この端末の"+cards.length+"語で置き換えます。\n全部のタブレットに反映されます。よろしいですか？")){ cfgStatus("登録をやめました。サーバーはそのままです。", true); return; }
+    cfgStatus("登録中…", true);
+    return serverReplaceFull(cards).then(function(){ cfgStatus("サーバーへ登録しました（"+cards.length+"語）。他の端末は「取得」してください。", true); });
+  }).catch(function(e){ cfgStatus("登録できませんでした："+((e&&e.message)||""), false); });
 }
 
 /* ============ 保存 / 読込（使えない環境ではメモリのみで動作） ============ */
@@ -591,14 +641,23 @@ function updateSaveStatus(){
   var t=lastSaved?(" ・ "+p(lastSaved.getHours())+":"+p(lastSaved.getMinutes())):"";
   if(serverOn()){
     if(syncState==="syncing"){ s.textContent="☁︎ 同期中…"; s.className="save-status ok"; }
-    else if(syncState==="error"){ s.textContent="⚠ 同期エラー（Wi-Fi確認）"; s.className="save-status ng"; }
+    else if(syncState==="error"){ s.textContent="⚠ 同期エラー"; s.className="save-status ng"; }
     else { s.textContent="☁︎ 同期済み（"+cards.length+"語"+t+"）"; s.className="save-status ok"; }
   }else{
     if(storageOK){ s.textContent="💾 保存済み（"+cards.length+"語"+t+"）"; s.className="save-status ok"; }
     else { s.textContent="⚠ この画面では保存されません"; s.className="save-status ng"; }
   }
   var d=el("syncDetail");
-  if(d){ d.textContent = (serverOn() && syncState==="error" && lastError) ? ("詳細: "+lastError) : ""; }
+  if(d){
+    var msg="";
+    if(serverOn() && syncState==="error"){
+      var n=Object.keys(pending).length;
+      if(n) msg+="未送信の暗記回数（"+n+"語分）はこの端末に保存済みです。つながると自動で送ります。 ";
+      if(/load failed|failed to fetch|networkerror/i.test(lastError)) msg+="Wi-Fiが正常なら、Supabaseが休止中かもしれません。 ";
+      if(lastError) msg+="詳細: "+lastError;
+    }
+    d.textContent=msg;
+  }
   var rb=el("btnRefresh"); if(rb) rb.style.display = serverOn() ? "" : "none";
 }
 function loadData(){
@@ -711,7 +770,9 @@ function renderCard(){
     fc.querySelector(".answer").style.display="none";
     fc.querySelector(".flip-hint").style.display="none";
     var em=el("cardEmpty"); em.style.display="block";
-    em.textContent = cards.length===0
+    em.textContent = (cards.length===0 && serverOn() && syncState==="error")
+      ? "サーバーにつながらないため、単語を表示できません。単語が消えたわけではありません。"
+      : cards.length===0
       ? "単語がありません。「取り込み」タブからCSVを読み込んでください。"
       : "条件に合う単語がありません。";
     el("cardProgress").textContent = "0 / 0";
@@ -979,8 +1040,8 @@ function wire(){
     c.count++; saveData(); serverIncr(c,1); renderCard(); renderCountChips();
   });
   el("btnMinus").addEventListener("click", function(){
-    if(!deck.length)return; var c=deck[idx];
-    c.count=Math.max(0,c.count-1); saveData(); serverIncr(c,-1); renderCard(); renderCountChips();
+    if(!deck.length)return; var c=deck[idx]; if(c.count<=0) return;
+    c.count--; saveData(); serverIncr(c,-1); renderCard(); renderCountChips();
   });
 
   // 一覧の行内操作（イベント委譲）
@@ -990,7 +1051,7 @@ function wire(){
     var c=cards.filter(function(x){ return x._id===id; })[0]; if(!c) return;
     if(b.dataset.act==="edit"){ openEdit(id); }
     else if(b.dataset.act==="inc"){ c.count++; saveData(); serverIncr(c,1); var s=el("count-"+id); if(s)s.textContent=c.count; syncCard(id); renderCountChips(); }
-    else if(b.dataset.act==="dec"){ c.count=Math.max(0,c.count-1); saveData(); serverIncr(c,-1); var s2=el("count-"+id); if(s2)s2.textContent=c.count; syncCard(id); renderCountChips(); }
+    else if(b.dataset.act==="dec"){ if(c.count<=0) return; c.count--; saveData(); serverIncr(c,-1); var s2=el("count-"+id); if(s2)s2.textContent=c.count; syncCard(id); renderCountChips(); }
   });
 
   // 新規追加
@@ -1051,6 +1112,7 @@ function wire(){
   // サーバー同期（複数台共有）
   el("btnRefresh").addEventListener("click", function(){ pullFromServer(false).catch(function(){}); });
   document.addEventListener("visibilitychange", function(){ if(!document.hidden && serverOn()){ pullFromServer(false).catch(function(){}); } });
+  window.addEventListener("online", function(){ if(serverOn()) pullFromServer(false).catch(function(){}); });
   el("btnCfgSave").addEventListener("click", saveServerConfig);
   el("btnCfgPull").addEventListener("click", testAndPull);
   el("btnCfgPush").addEventListener("click", pushToServer);
@@ -1063,6 +1125,7 @@ function syncCard(id){
 (function init(){
   loadConfig();
   storageOK = detectStorage();
+  loadPending();
   var loaded = loadData();                        // ローカル（サーバー利用時はキャッシュ）
   if(loaded && loaded.length){
     cards = loaded;
