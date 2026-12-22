@@ -2,17 +2,50 @@ name: keep-supabase-alive
 
 on:
   schedule:
-    - cron: "0 0 * * *"     # 毎日 00:00 UTC (= 09:00 JST) に実行
+    - cron: "17 */6 * * *"    # 6時間ごと（1日4回）に実行
   workflow_dispatch:          # 「Run workflow」で手動実行も可能
+
+permissions:
+  contents: write             # 月1回、日付ファイルを更新するため
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase to keep the database active
+      - name: Use the Supabase database
+        env:
+          SB_URL: https://vlklflxjqthtdjqlzmyv.supabase.co
+          SB_KEY: sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" \
-            "https://vlklflxjqthtdjqlzmyv.supabase.co/rest/v1/cards?select=no&limit=1" \
-            -H "apikey: sb_publishable_wYcFFtTScJRQUM4bVEl5Sg_SdRDKtXi")
-          echo "HTTP status: $code"
-          test "$code" = "200"
+          fail=0
+          for i in 1 2 3 4 5; do
+            read_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+              "$SB_URL/rest/v1/cards?select=no,count&limit=1000" \
+              -H "apikey: $SB_KEY") || true
+            # 番号0の単語は無いので、回数は変わらない
+            write_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+              -X POST "$SB_URL/rest/v1/rpc/increment_count" \
+              -H "apikey: $SB_KEY" -H "Content-Type: application/json" \
+              -d '{"p_no":0,"p_delta":0}') || true
+            echo "try $i  read: $read_code  write: $write_code"
+            [ "$read_code" = "200" ] && [ "$write_code" = "200" ] || fail=1
+            sleep 3
+          done
+          exit $fail
+
+      - name: Keep this schedule from being disabled after 60 days
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/commits?per_page=1" --jq '.[0].commit.committer.date')
+          days=$(( ( $(date +%s) - $(date -d "$last" +%s) ) / 86400 ))
+          echo "last commit: $last ($days days ago)"
+          if [ "$days" -lt 30 ]; then exit 0; fi
+          file=".github/last-active.txt"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file" --jq .sha 2>/dev/null) || sha=""
+          args=(-X PUT "repos/$GITHUB_REPOSITORY/contents/$file"
+                -f message="keep schedule active"
+                -f content="$(date -u +%F | base64 -w0)")
+          if [ -n "$sha" ]; then args+=(-f sha="$sha"); fi
+          gh api "${args[@]}" --jq .commit.sha
